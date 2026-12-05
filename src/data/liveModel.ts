@@ -1,5 +1,5 @@
 /** Default Gemini Live API model for Talent2030 voice sessions. */
-export const GEMINI_LIVE_MODEL = "gemini-3.8-live";
+export const GEMINI_LIVE_MODEL = "gemini-4-live";
 
 /** Text model for path generation, research, and other non-Live calls. */
 export const GEMINI_TEXT_MODEL = "gemini-3.8-flash";

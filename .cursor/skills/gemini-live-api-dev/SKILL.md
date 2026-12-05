@@ -15,8 +15,8 @@ Key capabilities:
 - **Text input/output** — send and receive text within a live session
 - **Audio transcriptions** — get text transcripts of both input and output audio
 - **Voice Activity Detection (VAD)** — automatic interruption handling
-- **Native audio** — interleaved reasoning on 3.8 Live; extended background reasoning on 3.8 Live Extended Thinking
-- **Function calling** — async by default on 3.8 Live (`NON_BLOCKING`); use `behavior: BLOCKING` when the model must wait for tool results
+- **Native audio** — fast default dialogue on Gemini 4 Live; background reasoning when `thinking_level` is `LOW`, `MEDIUM`, or `HIGH`
+- **Function calling** — async by default on Gemini 4 Live (`NON_BLOCKING`); use `behavior: BLOCKING` in fast mode when the model must wait for tool results
 - **Google Search grounding** — ground responses in real-time search results
 - **Session management** — context compression, session resumption, GoAway signals
 - **Ephemeral tokens** — secure client-side authentication
@@ -26,11 +26,11 @@ Key capabilities:
 
 ## Models
 
-- `gemini-3.8-live` — Default stable Live API model: low-latency voice agents, visual grounding, async function calling. **Recommended for most Live API use cases (including Talent2030).**
-- `gemini-3.8-live-extended-thinking` — High-reasoning live audio; async tools only; use `thinking_config` and `interaction_status` on the client.
+- `gemini-4-live` — Default stable Live API model. Omit `thinking_level` (or set `MINIMAL`) for low-latency voice; set `LOW`, `MEDIUM`, or `HIGH` for background reasoning on the same endpoint. **Recommended for Talent2030.**
+- `gemini-4-live-translate` — Live speech translation. Not used for Talent2030 coaching.
 
 > [!WARNING]
-> Legacy preview Live models (e.g. `gemini-3.1-flash-live-preview`) should be migrated to **`gemini-3.8-live`**. Older 2.x Live previews are deprecated — see [Gemini deprecations](https://ai.google.dev/gemini-api/docs/deprecations).
+> `gemini-3.8-live` and `gemini-3.8-live-extended-thinking` are superseded by **`gemini-4-live`**. Older Live previews are deprecated — see [Gemini deprecations](https://ai.google.dev/gemini-api/docs/deprecations).
 
 ## SDKs
 
@@ -97,14 +97,14 @@ config = types.LiveConnectConfig(
     )
 )
 
-async with client.aio.live.connect(model="gemini-3.8-live", config=config) as session:
+async with client.aio.live.connect(model="gemini-4-live", config=config) as session:
     pass  # Session is active
 ```
 
 #### JavaScript
 ```js
 const session = await ai.live.connect({
-  model: 'gemini-3.8-live',
+  model: 'gemini-4-live',
   config: {
     responseModalities: ['audio'],
     systemInstruction: { parts: [{ text: 'You are a helpful assistant.' }] }
@@ -213,22 +213,22 @@ if (content?.interrupted) { /* Stop playback, clear audio queue */ }
 - **Audio+video session** — 2 min without compression
 - **Connection lifetime** — ~10 min (use session resumption)
 - **Context window** — 128k tokens (native audio) / 32k tokens (standard)
-- **Async function calling** — Default on `gemini-3.8-live` (`NON_BLOCKING`). Set `behavior: BLOCKING` on declarations when the model must wait for tool results before speaking.
-- **Proactive audio** — Always enabled on `gemini-3.8-live`; `proactive_audio: false` returns an error.
-- **Thinking config** — Not supported on `gemini-3.8-live` (omit `thinkingConfig`). Use `gemini-3.8-live-extended-thinking` with `thinking_level` low/medium/high when background reasoning is required.
+- **Function calling** — On `gemini-4-live` with `thinking_level` omitted or `MINIMAL`, both `NON_BLOCKING` (default) and `BLOCKING` are supported. `LOW` / `MEDIUM` / `HIGH` require `NON_BLOCKING` only.
+- **Proactive audio** — Permanently enabled on `gemini-4-live`; `proactive_audio: false` returns an error. Proactive video is optional (`proactive_video: true`).
+- **Thinking config** — Omit `thinkingLevel` (or set `MINIMAL`) for the fast path used by Talent2030. Set `LOW`, `MEDIUM`, or `HIGH` only when background reasoning is required, and track `interaction_status`. `thinking_budget` and `XHIGH` are not supported.
 - **Code execution** — Not supported
 - **URL context** — Not supported
 
-## Migrating to Gemini 3.8 Live
+## Migrating to Gemini 4 Live
 
-When migrating from `gemini-3.1-flash-live-preview` (or older Live previews) to `gemini-3.8-live`:
+When migrating from `gemini-3.8-live` to `gemini-4-live`:
 
-1. **Model string** — Use `gemini-3.8-live`.
-2. **Thinking configuration** — Omit `thinkingConfig` / `thinking_level` on 3.8 Live (not supported).
-3. **Function calling** — Async is the default; set `behavior: BLOCKING` on tools that must complete before the model speaks.
+1. **Model string** — Use `gemini-4-live`.
+2. **Thinking configuration** — Omit `thinkingLevel` (or set `MINIMAL`) to keep the same `turnComplete` lifecycle and blocking tool behavior.
+3. **Function calling** — Keep `behavior: BLOCKING` on tools that must finish before the model speaks. That still works in the fast default mode.
 4. **Server events** — Process **all** parts in each event (audio + transcript can arrive together).
-5. **Client content** — `sendClientContent` is supported for the full session; `turnComplete: true` interrupts active generation.
-6. **Proactive audio** — Always on; remove `proactive_audio: false` and affective dialogue config.
+5. **Client content** — `sendClientContent` stays for seeding initial context; use `sendRealtimeInput` for live user turns.
+6. **Proactive audio** — Always on; do not set `proactive_audio: false`. Omit affective dialogue config.
 
 ## Best Practices
 
