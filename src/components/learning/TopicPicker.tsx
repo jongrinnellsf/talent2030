@@ -9,7 +9,7 @@ type TopicPickerProps = {
 };
 
 export function TopicPicker({ onSelect }: TopicPickerProps) {
-  const { selectTopic, startFreeform, startManagerCoach, startRehearse } =
+  const { selectTopic, startFreeform, startManagerCoach, startRehearse, openTutorSetup } =
     useLearningSession();
   const { updateConfig } = useCoachSession();
   const mark = getDirectReport(DEFAULT_EMPLOYEE_ID);
@@ -31,12 +31,11 @@ export function TopicPicker({ onSelect }: TopicPickerProps) {
         <p className="topic-picker__eyebrow">Get started</p>
         <h2 className="topic-picker__title">What do you want to do?</h2>
         <p className="topic-picker__lead">
-          Plan and learn on the canvas, rehearse a conversation with Mark, or explore any
-          topic with voice.
+          Plan, master a topic, rehearse a conversation with Mark, or explore with voice.
         </p>
       </header>
 
-      <div className="topic-picker__mode-row topic-picker__mode-row--triple">
+      <div className="topic-picker__mode-row">
         <button
           type="button"
           className="topic-picker__mode-card topic-picker__mode-card--coach"
@@ -60,6 +59,21 @@ export function TopicPicker({ onSelect }: TopicPickerProps) {
             <span className="topic-picker__mode-title">Rehearse with Mark</span>
             <span className="topic-picker__mode-desc">
               Meet-style roleplay for rating delivery.
+            </span>
+          </span>
+          <ChevronRightIcon className="topic-picker__mode-chevron" aria-hidden />
+        </button>
+
+        <button
+          type="button"
+          className="topic-picker__mode-card topic-picker__mode-card--tutor"
+          data-mode="tutor"
+          onClick={openTutorSetup}
+        >
+          <span className="topic-picker__mode-body">
+            <span className="topic-picker__mode-title">Master a topic</span>
+            <span className="topic-picker__mode-desc">
+              A short diagnostic, a skill map, then questions that make you reason.
             </span>
           </span>
           <ChevronRightIcon className="topic-picker__mode-chevron" aria-hidden />

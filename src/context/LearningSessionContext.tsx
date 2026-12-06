@@ -16,6 +16,7 @@ import type {
   LearningPhase,
   LiveCoachPhase,
   PersonalizationContext,
+  TutorStep,
 } from "../data/learning/learningSessionTypes";
 import type { PathTopic } from "../data/learning/pathTopics";
 import type { LiveCanvasPayload } from "../learning/liveCanvasTypes";
@@ -33,6 +34,16 @@ import {
 } from "../data/agent-context/employeeActivityLog";
 import { getDirectReport } from "../data/directReports";
 import { buildPathReadyCoachSpeech } from "../data/learnerLivePrompt";
+import {
+  emptyTutorSnapshot,
+  normalizeTutorTopic,
+  parseSaveTutorArgs,
+  parseSkillMapArgs,
+  parseTutorScopeArgs,
+  persistTutorSnapshot,
+  tutorTopicKey,
+  type TutorSnapshot,
+} from "../data/learning/tutorState";
 import { streamLearningPath } from "../lib/streamLearningPath";
 import type { WebSearchSource } from "../lib/groundingSources";
 
@@ -53,7 +64,16 @@ export type VoiceSessionRequest = {
   knowledgeCheck?: {
     question: string;
   };
+  tutorSnapshot?: TutorSnapshot | null;
 };
+
+export type SkillMapUpdateResult =
+  | { ok: true; snapshot: TutorSnapshot; checkpointDue: boolean }
+  | { ok: false; error: string };
+
+export type SaveTutorResult =
+  | { ok: true; snapshot: TutorSnapshot }
+  | { ok: false; error: string };
 
 type LearningSessionContextValue = {
   goal: string;
@@ -78,6 +98,13 @@ type LearningSessionContextValue = {
   startFreeform: () => void;
   startManagerCoach: (focusEmployeeId?: string | null) => void;
   startRehearse: () => void;
+  tutorStep: TutorStep;
+  tutorSnapshot: TutorSnapshot | null;
+  openTutorSetup: () => void;
+  beginTutor: (topic: string, resume: TutorSnapshot | null) => void;
+  applyTutorScope: (toolArgs: unknown) => { ok: true; snapshot: TutorSnapshot } | { ok: false; error: string };
+  applySkillMap: (toolArgs: unknown) => SkillMapUpdateResult;
+  saveTutorCheckpoint: (toolArgs: unknown) => SaveTutorResult;
   managerCoachFocusEmployeeId: string | null;
   advancePhase: (next: LearningPhase) => void;
   recordIntakeAnswer: () => void;
@@ -123,11 +150,17 @@ export function LearningSessionProvider({ children }: { children: ReactNode }) {
   const [voiceSessionRequest, setVoiceSessionRequest] = useState<VoiceSessionRequest | null>(
     null
   );
+  const [tutorStep, setTutorStep] = useState<TutorStep>("setup");
+  const [tutorSnapshot, setTutorSnapshot] = useState<TutorSnapshot | null>(null);
   const sendCoachTextRef = useRef<((text: string) => void) | null>(null);
   const stopLiveLearnerConversationRef = useRef<(() => void) | null>(null);
   const lastLoggedCanvasTopicRef = useRef<string | null>(null);
   const phaseRef = useRef<LearningPhase>(phase);
   phaseRef.current = phase;
+  const tutorSnapshotRef = useRef<TutorSnapshot | null>(tutorSnapshot);
+  tutorSnapshotRef.current = tutorSnapshot;
+  const tutorSittingTaughtRef = useRef<Set<string>>(new Set());
+  const tutorWorkedBaselineRef = useRef<Set<string>>(new Set());
 
   const clearVoiceSessionRequest = useCallback(() => {
     setVoiceSessionRequest(null);
@@ -230,6 +263,10 @@ export function LearningSessionProvider({ children }: { children: ReactNode }) {
     setIsGenerating(false);
     setVoiceSessionRequest(null);
     setCoachActivity(IDLE_COACH_ACTIVITY);
+    setTutorStep("setup");
+    setTutorSnapshot(null);
+    tutorSittingTaughtRef.current = new Set();
+    tutorWorkedBaselineRef.current = new Set();
     lastLoggedCanvasTopicRef.current = null;
 
     if (agentContext && leavingPhase !== "select_topic") {
@@ -277,6 +314,145 @@ export function LearningSessionProvider({ children }: { children: ReactNode }) {
   const advancePhase = useCallback((next: LearningPhase) => {
     setPhase(next);
   }, []);
+
+  const openTutorSetup = useCallback(() => {
+    stopLiveLearnerConversationRef.current?.();
+    setPhase("tutor");
+    setTutorStep("setup");
+    setTutorSnapshot(null);
+    setSelectedTopic(null);
+    setManagerCoachFocusEmployeeId(null);
+    setSpec(null);
+    setPathResearchSources([]);
+    setLiveCanvas(null);
+    setKnowledgeCheck(null);
+    setCompletionFeedback(null);
+    setCompletionTakeaway(null);
+    setPersonalization(null);
+    setGenerateError(null);
+    setCanvasSyncError(null);
+    setIsGenerating(false);
+    setVoiceSessionRequest(null);
+    setCoachActivity(IDLE_COACH_ACTIVITY);
+    tutorSittingTaughtRef.current = new Set();
+    tutorWorkedBaselineRef.current = new Set();
+    lastLoggedCanvasTopicRef.current = null;
+    agentContext?.logEmployeeActivity({
+      area: "Tutor",
+      action: "Opened Socratic tutor",
+      detail: "Pick or name a topic, lock the setting, then a short diagnostic.",
+    });
+  }, [agentContext]);
+
+  const beginTutor = useCallback((topic: string, resume: TutorSnapshot | null) => {
+    const title = normalizeTutorTopic(topic);
+    if (!title) return;
+    const resuming = resume != null && resume.subskills.length > 0 && tutorTopicKey(resume.topic) === tutorTopicKey(title);
+    const snapshot = resuming
+      ? { ...resume, topic: title, stage: "teaching" as const }
+      : emptyTutorSnapshot(title);
+
+    tutorWorkedBaselineRef.current = new Set(snapshot.worked.map((name) => name.toLowerCase()));
+    tutorSittingTaughtRef.current = new Set();
+    setTutorSnapshot(snapshot);
+    setTutorStep("session");
+    setPhase("tutor");
+    setGoal(title);
+    setSelectedTopic(null);
+    setManagerCoachFocusEmployeeId(null);
+    setSpec(null);
+    setLiveCanvas(null);
+    setKnowledgeCheck(null);
+    setGenerateError(null);
+    setCanvasSyncError(null);
+    lastLoggedCanvasTopicRef.current = null;
+
+    agentContext?.logEmployeeActivity({
+      area: "Tutor",
+      action: resuming ? `Resumed tutor: ${title}` : `Started tutor: ${title}`,
+      detail: resuming
+        ? `Focus: ${snapshot.focus || "skill map"}`
+        : "Scope first, then a few diagnostic questions.",
+    });
+
+    const kickoffText = resuming
+      ? `[Resume. The skill map for "${title}" is already on the canvas. Scope: "${snapshot.scope || "already set"}". Focus: "${snapshot.focus}". Do not reopen the scope. Do not re-diagnose. Do not treat this message as their answer. In one sentence, say you are picking up at that focus, then ask one question about it.]`
+      : `[The learner chose to master "${title}". Scope is not locked. They have not answered. Do not assume the common meaning of this topic. Name the real fork in one question, such as a university course catalog versus a corporate system for employee training, and stop. Do not teach. Do not call set_tutor_scope until they choose. Do not call set_skill_map. Do not say "sounds good" or treat this message as their answer.]`;
+
+    setVoiceSessionRequest({
+      topicTitle: title,
+      livePhase: "tutor",
+      replaceExisting: true,
+      tutorSnapshot: resuming ? snapshot : null,
+      kickoffText,
+    });
+  }, [agentContext]);
+
+  const applyTutorScope = useCallback((toolArgs: unknown) => {
+    const parsed = parseTutorScopeArgs(toolArgs, tutorSnapshotRef.current);
+    if (parsed.ok === false) {
+      setCanvasSyncError(parsed.error);
+      return parsed;
+    }
+    setTutorSnapshot(parsed.snapshot);
+    setTutorStep("session");
+    setPhase("tutor");
+    setGoal(parsed.snapshot.topic);
+    setCanvasSyncError(null);
+    agentContext?.logEmployeeActivity({
+      area: "Tutor",
+      action: `Scoped tutor: ${parsed.snapshot.topic}`,
+      detail: parsed.snapshot.scope,
+    });
+    return parsed;
+  }, [agentContext]);
+
+  const applySkillMap = useCallback((toolArgs: unknown): SkillMapUpdateResult => {
+    const parsed = parseSkillMapArgs(toolArgs, tutorSnapshotRef.current);
+    if (parsed.ok === false) {
+      setCanvasSyncError(parsed.error);
+      return { ok: false, error: parsed.error };
+    }
+
+    for (const name of parsed.taughtThisCall) {
+      if (!tutorWorkedBaselineRef.current.has(name.toLowerCase())) {
+        tutorSittingTaughtRef.current.add(name.toLowerCase());
+      }
+    }
+    const checkpointDue = tutorSittingTaughtRef.current.size >= 2;
+    setTutorSnapshot(parsed.snapshot);
+    setTutorStep("session");
+    setPhase("tutor");
+    setGoal(parsed.snapshot.topic);
+    setCanvasSyncError(null);
+    if (parsed.snapshot.subskills.length > 0) {
+      persistTutorSnapshot(parsed.snapshot);
+    }
+    return { ok: true, snapshot: parsed.snapshot, checkpointDue };
+  }, []);
+
+  const saveTutorCheckpoint = useCallback((toolArgs: unknown): SaveTutorResult => {
+    const current = tutorSnapshotRef.current;
+    if (!current || current.subskills.length === 0) {
+      return { ok: false, error: "No skill map to save yet. Finish the diagnostic and call set_skill_map first." };
+    }
+    const parsed = parseSaveTutorArgs(toolArgs);
+    if (parsed.ok === false) return { ok: false, error: parsed.error };
+    const next: TutorSnapshot = {
+      ...current,
+      stage: "checkpoint",
+      misconceptions: parsed.misconceptions.length > 0 ? parsed.misconceptions : current.misconceptions,
+      updatedAt: Date.now(),
+    };
+    setTutorSnapshot(next);
+    persistTutorSnapshot(next);
+    agentContext?.logEmployeeActivity({
+      area: "Tutor",
+      action: `Checkpoint: ${next.topic}`,
+      detail: parsed.summary,
+    });
+    return { ok: true, snapshot: next };
+  }, [agentContext]);
 
   const recordIntakeAnswer = useCallback(() => {
     setIntakeQuestionsAnswered((count) => Math.min(count + 1, 2));
@@ -481,6 +657,13 @@ export function LearningSessionProvider({ children }: { children: ReactNode }) {
       startFreeform,
       startManagerCoach,
       startRehearse,
+      tutorStep,
+      tutorSnapshot,
+      openTutorSetup,
+      beginTutor,
+      applyTutorScope,
+      applySkillMap,
+      saveTutorCheckpoint,
       managerCoachFocusEmployeeId,
       advancePhase,
       recordIntakeAnswer,
@@ -519,6 +702,13 @@ export function LearningSessionProvider({ children }: { children: ReactNode }) {
       startFreeform,
       startManagerCoach,
       startRehearse,
+      tutorStep,
+      tutorSnapshot,
+      openTutorSetup,
+      beginTutor,
+      applyTutorScope,
+      applySkillMap,
+      saveTutorCheckpoint,
       managerCoachFocusEmployeeId,
       advancePhase,
       recordIntakeAnswer,

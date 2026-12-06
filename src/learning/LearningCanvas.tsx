@@ -15,6 +15,8 @@ import { CanvasPendingHint } from "./components/CanvasPendingHint";
 import { LearnerLiveCanvasStage } from "./LearnerLiveCanvasStage";
 import { LearnerPathStage } from "./LearnerPathStage";
 import { RehearseCanvasShell } from "./RehearseCanvasShell";
+import { TutorSetupStage } from "../components/learning/TutorSetupStage";
+import { SkillMapCanvas } from "./components/SkillMapCanvas";
 
 type LearningCanvasProps = {
   spec: LearningSpec | null;
@@ -71,6 +73,9 @@ export function LearningCanvas({ spec, loading, error }: LearningCanvasProps) {
     canvasUpdateVersion,
     canvasSyncError,
     coachActivity,
+    tutorStep,
+    tutorSnapshot,
+    goal,
   } = useLearningSession();
 
   const canvasPending = isCanvasPending(isLiveConnected, coachActivity);
@@ -86,6 +91,21 @@ export function LearningCanvas({ spec, loading, error }: LearningCanvasProps) {
 
   if (phase === "rehearse") {
     return <RehearseCanvasShell />;
+  }
+
+  if (phase === "tutor") {
+    if (tutorStep === "setup") {
+      return (
+        <div className="learning-canvas learning-canvas--empty panel">
+          <TutorSetupStage />
+        </div>
+      );
+    }
+    return (
+      <div className="learning-canvas learning-canvas--tutor">
+        <SkillMapCanvas snapshot={tutorSnapshot} topicFallback={goal} />
+      </div>
+    );
   }
 
   if (phase === "select_topic") {

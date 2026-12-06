@@ -6,7 +6,8 @@ export type EmployeeActivityArea =
   | "Learning path"
   | "Rehearse"
   | "Explore"
-  | "Manager copilot";
+  | "Manager copilot"
+  | "Tutor";
 
 export type EmployeeActivityEntry = {
   area: EmployeeActivityArea;
@@ -40,6 +41,8 @@ export function learningPhaseToActivityArea(phase: LearningPhase): EmployeeActiv
       return "Manager copilot";
     case "rehearse":
       return "Rehearse";
+    case "tutor":
+      return "Tutor";
     case "intake":
     case "generating":
     case "path":
@@ -57,6 +60,8 @@ export function liveCoachPhaseToActivityArea(phase: LiveCoachPhase): EmployeeAct
       return "Explore";
     case "manager_coach":
       return "Manager copilot";
+    case "tutor":
+      return "Tutor";
     case "intake":
     case "path":
     case "assessment":
@@ -76,6 +81,8 @@ export function learningPhaseLabel(phase: LearningPhase): string {
       return "Manager copilot";
     case "rehearse":
       return "Rehearse with Mark";
+    case "tutor":
+      return "Socratic tutor";
     case "intake":
       return "Learning path intake";
     case "generating":

@@ -20,6 +20,9 @@ function coachSubtitle(phase: string, employeeName: string): string {
   if (phase === "freeform") {
     return "Explore freely with voice—the canvas updates as you go";
   }
+  if (phase === "tutor") {
+    return "Socratic tutor — a short diagnostic, then one or two subskills";
+  }
   if (phase === "select_topic") {
     return "Plan, learn, explore, or rehearse delivery";
   }
@@ -51,6 +54,7 @@ export function CoachPage() {
     startManagerCoach,
     startFreeform,
     startRehearse,
+    openTutorSetup,
     returnToCoachHome,
   } = useLearningSession();
   const handledIntentRef = useRef<string | null>(null);
@@ -130,6 +134,23 @@ export function CoachPage() {
       return;
     }
 
+    if (surface === "tutor") {
+      if (handledIntentRef.current === "tutor" && phase === "tutor") {
+        return;
+      }
+      handledIntentRef.current = "tutor";
+      openTutorSetup();
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.delete("surface");
+          return next;
+        },
+        { replace: true }
+      );
+      return;
+    }
+
     if (surface === "freeform") {
       if (handledIntentRef.current === "freeform" && phase === "freeform") {
         return;
@@ -153,6 +174,7 @@ export function CoachPage() {
     startManagerCoach,
     startFreeform,
     startRehearse,
+    openTutorSetup,
     updateConfig,
     employeeName,
   ]);
@@ -177,7 +199,9 @@ export function CoachPage() {
       ? "Coach · Rehearse"
       : phase === "manager_coach"
         ? "Coach · Manager copilot"
-        : "Coach";
+        : phase === "tutor"
+          ? "Coach · Socratic tutor"
+          : "Coach";
 
   const topbarAction =
     phase !== "select_topic" ? (

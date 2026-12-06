@@ -9,14 +9,18 @@ export type LearningPhase =
   | "generating"
   | "path"
   | "assessment"
-  | "complete";
+  | "complete"
+  | "tutor";
 
 export type LiveCoachPhase =
   | "freeform"
   | "manager_coach"
   | "intake"
   | "path"
-  | "assessment";
+  | "assessment"
+  | "tutor";
+
+export type TutorStep = "setup" | "session";
 
 export type PersonalizationContext = {
   answers: [string, string];

@@ -12,6 +12,7 @@ import {
 } from "../../src/data/managerCoachLivePrompt.ts";
 import { LIVE_COACH_VOICE } from "../../src/data/rehearseLiveConfig.ts";
 import { LIVE_SESSION_LANGUAGE } from "../../src/data/sessionLanguage.ts";
+import type { TutorSnapshot } from "../../src/data/learning/tutorState.ts";
 
 export type LearnerLiveTokenRequest = {
   topicTitle?: string;
@@ -22,6 +23,7 @@ export type LearnerLiveTokenRequest = {
   knowledgeCheck?: {
     question: string;
   };
+  tutorSnapshot?: TutorSnapshot | null;
 };
 
 export async function createLearnerLiveToken(request: LearnerLiveTokenRequest = {}) {
@@ -83,6 +85,7 @@ export async function createLearnerLiveToken(request: LearnerLiveTokenRequest = 
                         phase,
                         employeeMd: request.employeeMd,
                         knowledgeCheck: request.knowledgeCheck,
+                        tutorSnapshot: phase === "tutor" ? request.tutorSnapshot : null,
                       }),
               },
             ],

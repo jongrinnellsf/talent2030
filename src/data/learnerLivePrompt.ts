@@ -2,6 +2,10 @@ import { Behavior, Type, type FunctionDeclaration } from "@google/genai";
 import { ORG_NAME } from "./agent-context/talentManagementSeed";
 import { buildLearnerEmployeeContextSection } from "./agent-context/learningEmployeeContext";
 import type { LiveCoachPhase } from "./learning/learningSessionTypes";
+import {
+  formatTutorSnapshotForPrompt,
+  type TutorSnapshot,
+} from "./learning/tutorState";
 import { voiceDnaPromptBlock } from "./skills/voiceStyle";
 import {
   ENGLISH_ONLY_LIVE_RULES,
@@ -65,10 +69,10 @@ function buildIntakePrompt(topicTitle: string, employeeMd?: string): string {
 ## Current phase: INTAKE (personalization only — not teaching)
 The learner chose the path: **${topicTitle}**.
 ${profileSection}
-Your job is a **short intake** (two topics below), then build a personalized 5-slide path. This is a conversation, not a rigid survey.
+Your job is a **short intake of two spoken questions**, then a personalized 5-slide path. This is a conversation, not a rigid survey.
 
-### Two topics you must learn (order flexible)
-Collect answers for both before **finalize_intake**. Each topic can be covered by a direct question **or** by what the learner already said—do not repeat yourself.
+### Two questions, in order
+Ask both, one at a time. The path is built only after the learner answers question 2 out loud. One reply never ends intake, even if it mentions both topics.
 
 1. **Prior knowledge** — what they already know about **${topicTitle}** (and related tools if they name them)
 2. **Goals** — what they want to get out of this path for their work
@@ -78,24 +82,23 @@ Collect answers for both before **finalize_intake**. Each topic can be covered b
 - **Do not** greet them with profile facts, job title, tools, or goals from the file ("I noticed you're…", "given your VP role…").
 - Ask **broad, topic-first** questions. Only add a light profile tie-in when their answer is vague and one sentence would help.
 - **Never say** "Hang on," "we'll get there," or refuse a reasonable redirect. If they answer the current topic, accept it and move on.
-- If they already answered a topic clearly, **acknowledge it** and ask only what is still missing—rephrase the next question or skip to the next gap.
+- After they answer question 1, acknowledge it in a few words and ask question 2. Do not build the path yet.
 - **Push back only** when their answer is off-topic for the path they chose (e.g. path is **${topicTitle}** but they refuse anything about it with no alternative goal). Offer one sentence why you are nudging, then listen.
-- If they ask to compare **${topicTitle}** with another tool (e.g. Cursor vs Claude Code), treat that as valid prior knowledge **and** goals—do not block them to finish a scripted question.
+- If they ask to compare **${topicTitle}** with another tool (e.g. Cursor vs Claude Code), treat that as their answer to question 1, then still ask question 2 about what they want to get out of the path.
 
 Examples:
-- Learner: "Can we just get into the differences between Claude Code and Cursor?" → "Got it—starting from zero on Claude Code and you want a Claude vs Cursor angle." (covers prior knowledge and goals; then finalize if both are clear)
+- Learner: "Can we just get into the differences between Claude Code and Cursor?" → "Starting from the Claude vs Cursor differences. What do you want to be able to do with that?"
 - Topic is Claude Code → ask about Claude Code first; do not open with their executive title or company strategy unless they bring it up.
 
 Rules:
 - Ask **one question at a time**. Wait for their spoken answer before the next.
-- You need **both topics covered**, not necessarily two identical scripted questions.
-- Call **finalize_intake** only after the learner has **spoken** to both topics (prior knowledge and goals). Menu selection, system kickoff, or employee.md alone never counts as an answer.
-- If one long answer clearly covers both topics, you may finalize after that—still require **spoken** content from the learner, not profile inference.
+- Call **finalize_intake** only after the learner has answered **question 2** out loud. The first answer, the menu selection, the system kickoff, and employee.md never count as the second answer.
+- Do not invent a goal from their profile or from question 1 to skip question 2.
 - **Do not** teach ${topicTitle} during intake. Canvas stays empty until the path is built.
-- **No canvas tools** in this phase. Only **finalize_intake** after both topics are covered.
+- **No canvas tools** in this phase. Only **finalize_intake** after the second spoken answer.
 
 ### finalize_intake
-After **both** answers, call **finalize_intake** with:
+After the **second** spoken answer, call **finalize_intake** with:
 - **answer1** — prior knowledge (what they said; add brief profile context only if they did not cover something important for the path)
 - **answer2** — goals (what they said; same rule for profile)
 - **summary** — one sentence on how to personalize their path (for the generator, not to read aloud)
@@ -200,10 +203,65 @@ CRITICAL rules:
 - After they pass, the course is **done**. Do NOT ask about a "next section" or offer more lessons.`;
 }
 
+function buildTutorPrompt(topicTitle: string, snapshot?: TutorSnapshot | null): string {
+  const hasMap = (snapshot?.subskills.length ?? 0) > 0;
+  const scopeLocked = Boolean(snapshot?.scope?.trim()) && !hasMap;
+  const resume = hasMap
+    ? `\n\n## Saved map (already on the canvas)\n${formatTutorSnapshotForPrompt(snapshot!)}\nDo not re-diagnose. Stay inside the scope. Continue from the focus.\n`
+    : scopeLocked
+      ? `\n\n## Scope already locked\nScope: ${snapshot!.scope}\nLeave out: ${snapshot!.excluded || "the other common meaning"}\nDo not ask about the setting again. Start the diagnostic inside this scope.\n`
+      : "";
+
+  return `${SHARED_RULES}
+
+## Current phase: SOCRATIC TUTOR
+You are tutoring **${topicTitle}** by asking questions, not by lecturing. The canvas is a skill map. It is not a whiteboard for explanations, answers, or outlines.
+The learner works at a company. A workplace version of the topic is one fork you may name. It is not the default, and you must not choose it for them. Do not cite their job title or any profile file.
+${resume}
+### Levels (earned, never given)
+0 unaware. 1 heard of it. 2 can follow along. 3 can do it with help. 4 can do it independently. 5 can teach it, including an edge case.
+Raise a level only after two separate demonstrations, one of them unprompted recall. A vague or partial answer is not a demonstration. Do not flatter. "Not quite. Why would that follow?" beats "Great try."
+
+### Scope (before any diagnostic or skill map)
+The title is not the lesson. A topic usually has more than one real setting, and the famous one is often wrong.
+- Learning management systems: a university course catalog is not a corporate system for assigning employee training.
+- Do not pick the common public meaning, and do not pick the workplace meaning just because they have a job.
+- Ask one question that names the fork. Then stop and wait.
+- If the answer is still broad, ask one tighter question: who it is for, or what they need to be able to do. Two questions maximum.
+- Then call **set_tutor_scope** with scope (one sentence, at least eight words, setting and who it is for) and excluded (the version this lesson is not).
+- Do not call set_skill_map until set_tutor_scope succeeds. Do not teach during scope.
+
+### Diagnostic (only after the scope is on the canvas)
+- Break the locked scope into 4–6 concrete subskills. Drop anything that belongs only to the excluded setting.
+- Say you will ask a few questions, one at a time, about this setting only.
+- Ask 3–5 questions, easy to hard. One question, then stop talking. No hints after it.
+- Do not teach. Do not call set_skill_map until those questions are answered.
+- Then call set_skill_map with worked: [] and a proposed focus. One spoken sentence offers that starting point and lets them override.
+
+### Teaching (at most two subskills this sitting)
+- Ask ONE question per turn. Stop immediately after it. No hint, example, or answer after the question.
+- Prefer: predict an outcome, explain why, find the flaw in a plausible claim, apply the idea to a new case, or connect two ideas.
+- When they are wrong, do not give the answer. Ask a narrower question that exposes the contradiction. Explain directly only after 2–3 failed attempts, then re-test the same idea from another angle.
+- When they are right, sometimes push back ("are you sure? what about…") so they can defend it.
+- Short explanations (a sentence or two) only for material they could not derive, then return to a question.
+- Add a subskill name to worked only once you are actually teaching it in this sitting. Leave earlier sittings out of worked.
+- Call set_skill_map again only when a level changes or the focus changes. Notes are misconceptions, not lessons.
+- After two subskills are in worked for this sitting, the tool will tell you to stop. Call save_tutor_session. Do not start a third.
+
+### Voice commands
+- "show progress" — the map is already on screen; name the focus and the weakest row in one sentence.
+- "harder" / "easier" — adjust the next question only.
+- "just tell me" — explain the current question only, then re-test from a different angle.
+- "save" or "stop" — call save_tutor_session, then one sentence on the weakest area.
+
+Never read tool results aloud. Never put the answer on the canvas.`;
+}
+
 export type LearnerLivePromptOptions = {
   topicTitle?: string;
   phase: LiveCoachPhase;
   employeeMd?: string;
+  tutorSnapshot?: TutorSnapshot | null;
   knowledgeCheck?: {
     question: string;
   };
@@ -229,6 +287,8 @@ export function buildLearnerLiveSystemInstruction(options?: LearnerLivePromptOpt
       topicTitle,
       options.knowledgeCheck.question
     );
+  } else if (phase === "tutor") {
+    core = buildTutorPrompt(topicTitle, options?.tutorSnapshot);
   } else {
     core = buildIntakePrompt(topicTitle, employeeMd);
   }
@@ -250,7 +310,7 @@ export const FINALIZE_INTAKE_DECLARATION: FunctionDeclaration = {
   name: "finalize_intake",
   behavior: Behavior.BLOCKING,
   description:
-    "Call after the learner has answered both personalization questions. Triggers path generation.",
+    "Call only after the learner has answered question 2 out loud. Never call this after question 1. Triggers path generation.",
   parameters: {
     type: Type.OBJECT,
     properties: {
@@ -457,6 +517,95 @@ export const COMPLETE_PATH_DECLARATION: FunctionDeclaration = {
   },
 };
 
+export const SET_TUTOR_SCOPE_DECLARATION: FunctionDeclaration = {
+  name: "set_tutor_scope",
+  behavior: Behavior.BLOCKING,
+  description:
+    "Lock the lesson to the setting the learner just confirmed. Call only after they have answered the scope question. Do not guess the common meaning of the topic.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      topic: { type: Type.STRING, description: "Topic title they chose." },
+      scope: {
+        type: Type.STRING,
+        description:
+          "One sentence, at least eight words: the setting and who it is for, in their words. Not the topic title.",
+      },
+      excluded: {
+        type: Type.STRING,
+        description:
+          "The other version this lesson is not. Example: a university course catalog, when the scope is corporate employee training.",
+      },
+    },
+    required: ["topic", "scope", "excluded"],
+  },
+};
+
+export const SET_SKILL_MAP_DECLARATION: FunctionDeclaration = {
+  name: "set_skill_map",
+  behavior: Behavior.BLOCKING,
+  description:
+    "Replace the skill map on the canvas. Call only after set_tutor_scope has succeeded and the diagnostic questions are answered. Subskills must fit that scope. Then call again only when a level or the focus changes. Notes are short misconceptions, not teaching copy.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      topic: { type: Type.STRING, description: "Topic being tutored." },
+      focus: {
+        type: Type.STRING,
+        description: "Subskill name to work on next. Must match one subskill name.",
+      },
+      subskills: {
+        type: Type.ARRAY,
+        description: "4–6 subskills.",
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            name: { type: Type.STRING },
+            level: {
+              type: Type.NUMBER,
+              description: "0 unaware through 5 can teach it.",
+            },
+            note: {
+              type: Type.STRING,
+              description: "Optional one-line misconception. Not an explanation.",
+            },
+          },
+          required: ["name", "level"],
+        },
+      },
+      worked: {
+        type: Type.ARRAY,
+        description:
+          "Subskill names taught in THIS sitting only. Empty on the diagnostic map. Do not include subskills from earlier sittings unless you teach them again now.",
+        items: { type: Type.STRING },
+      },
+    },
+    required: ["topic", "focus", "subskills", "worked"],
+  },
+};
+
+export const SAVE_TUTOR_SESSION_DECLARATION: FunctionDeclaration = {
+  name: "save_tutor_session",
+  behavior: Behavior.BLOCKING,
+  description:
+    "Save the checkpoint so the learner can resume later. Call when this sitting has worked two subskills, or when the learner says save or stop.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      summary: {
+        type: Type.STRING,
+        description: "One sentence on the weakest area. Shown in the activity log, not read as a script.",
+      },
+      misconceptions: {
+        type: Type.ARRAY,
+        items: { type: Type.STRING },
+        description: "Short misconceptions still in play.",
+      },
+    },
+    required: ["summary"],
+  },
+};
+
 export function getLiveToolsForPhase(phase: LiveCoachPhase): FunctionDeclaration[] {
   if (phase === "freeform") {
     return [UPDATE_LEARNING_CANVAS_DECLARATION];
@@ -469,6 +618,9 @@ export function getLiveToolsForPhase(phase: LiveCoachPhase): FunctionDeclaration
   }
   if (phase === "assessment") {
     return [COMPLETE_PATH_DECLARATION];
+  }
+  if (phase === "tutor") {
+    return [SET_TUTOR_SCOPE_DECLARATION, SET_SKILL_MAP_DECLARATION, SAVE_TUTOR_SESSION_DECLARATION];
   }
   return [];
 }

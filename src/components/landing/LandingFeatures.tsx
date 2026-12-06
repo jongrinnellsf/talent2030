@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { buildRehearsePath, ROUTES } from "../../routes";
+import { buildCoachPath, buildRehearsePath, ROUTES } from "../../routes";
 
 const FEATURES: {
   href: string;
@@ -29,6 +29,14 @@ const FEATURES: {
       </>
     ),
     cta: "Start a skill path",
+  },
+  {
+    href: buildCoachPath({ surface: "tutor" }),
+    eyebrow: "Socratic tutor",
+    title: "Master a topic by being questioned",
+    description:
+      "A short voice diagnostic, a skill map on the canvas, then one or two subskills. The checkpoint saves so you can continue later.",
+    cta: "Start a tutor session",
   },
 ];
 

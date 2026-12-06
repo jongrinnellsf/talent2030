@@ -26,6 +26,12 @@ import {
   buildPathReadyCoachSpeech,
   internalToolResponse,
 } from "../data/learnerLivePrompt";
+import {
+  SAVE_TUTOR_SUCCESS_NOTE,
+  skillMapCoachNote,
+  TUTOR_SCOPE_LOCKED_NOTE,
+  type TutorSnapshot,
+} from "../data/learning/tutorState";
 import { GEMINI_LIVE_MODEL } from "../data/liveModel";
 import { coachMessageIndicatesPass } from "./detectAssessmentPass";
 import { mergeStreamingTranscript, polishFinishedTranscript } from "./transcriptMerge";
@@ -47,6 +53,8 @@ function coachHintForPhase(phase: string): string {
       return "Advance slides on the canvas. Ask anything—coach can search the web for current facts.";
     case "assessment":
       return "Select the best answer on the canvas.";
+    case "tutor":
+      return "First pin the setting, then answer one question at a time.";
     case "generating":
       return "Researching sources and building your path…";
     case "complete":
@@ -59,13 +67,30 @@ function coachHintForPhase(phase: string): string {
 function buildReconnectRequest(
   phase: string,
   selectedTopic: { title: string } | null,
-  knowledgeCheckQuestion?: string
+  knowledgeCheckQuestion?: string,
+  tutorSnapshot?: TutorSnapshot | null,
+  goal?: string
 ): VoiceSessionRequest {
   if (phase === "manager_coach") {
     return { livePhase: "manager_coach" };
   }
   if (phase === "freeform" || phase === "select_topic") {
     return { livePhase: "freeform" };
+  }
+  if (phase === "tutor") {
+    const topic = tutorSnapshot?.topic || goal || "this topic";
+    const resuming = (tutorSnapshot?.subskills.length ?? 0) > 0;
+    const scopeLocked = Boolean(tutorSnapshot?.scope?.trim());
+    return {
+      topicTitle: topic,
+      livePhase: "tutor",
+      tutorSnapshot: resuming || scopeLocked ? tutorSnapshot : null,
+      kickoffText: resuming
+        ? `[Reconnected. The skill map for "${topic}" is on the canvas. Stay inside the scope. Continue from focus "${tutorSnapshot?.focus}". Do not re-diagnose. Ask one question.]`
+        : scopeLocked
+          ? `[Reconnected. Scope is locked: "${tutorSnapshot?.scope}". Leave out: "${tutorSnapshot?.excluded}". Continue the diagnostic with one question inside that setting. Do not reopen the scope. Do not teach.]`
+          : `[Reconnected before the scope is locked for "${topic}". Name the fork in one question and stop. Do not assume the common meaning. Do not teach. Do not call tools yet.]`,
+    };
   }
   if (!selectedTopic) {
     return { livePhase: "freeform" };
@@ -98,6 +123,11 @@ function buildReconnectRequest(
 export default function LiveLearnerApp() {
   const {
     applyLiveCanvas,
+    applyTutorScope,
+    applySkillMap,
+    saveTutorCheckpoint,
+    tutorStep,
+    tutorSnapshot,
     generatePath,
     generatePersonalizedPath,
     markPathComplete,
@@ -136,6 +166,9 @@ export default function LiveLearnerApp() {
   const playbackCtxRef = useRef<AudioContext | null>(null);
   const coachOutputRef = useRef<AnalyserNode | null>(null);
   const nextStartTimeRef = useRef(0);
+  /** While coach audio is queued or in the speaker tail, mic frames are not sent. */
+  const coachAudibleUntilRef = useRef(0);
+  const lastPlayedAudioRef = useRef<string | null>(null);
   const scheduledSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
@@ -150,6 +183,7 @@ export default function LiveLearnerApp() {
   const coachResponseStartedRef = useRef(false);
   const userSpokeThisTurnRef = useRef(false);
   const programmaticTurnRef = useRef(false);
+  const intakeSpokenTurnsRef = useRef(0);
   const pendingRequestRef = useRef<VoiceSessionRequest | null>(null);
   const sessionLivePhaseRef = useRef<LiveCoachPhase>("freeform");
   const completePathHandledRef = useRef(false);
@@ -230,6 +264,8 @@ export default function LiveLearnerApp() {
     }
     scheduledSourcesRef.current = [];
     nextStartTimeRef.current = 0;
+    coachAudibleUntilRef.current = 0;
+    lastPlayedAudioRef.current = null;
     setCoachPlaying(false);
   }, []);
 
@@ -238,6 +274,9 @@ export default function LiveLearnerApp() {
       const output = coachOutputRef.current;
       const ctx = playbackCtxRef.current;
       if (!output || !ctx) return;
+      if (base64 === lastPlayedAudioRef.current) return;
+      lastPlayedAudioRef.current = base64;
+      coachAudibleUntilRef.current = Number.POSITIVE_INFINITY;
 
       const binaryString = window.atob(base64);
       const bytes = new Uint8Array(binaryString.length);
@@ -263,7 +302,11 @@ export default function LiveLearnerApp() {
       setCoachPlaying(true);
       source.onended = () => {
         scheduledSourcesRef.current = scheduledSourcesRef.current.filter((s) => s !== source);
-        if (scheduledSourcesRef.current.length === 0) setCoachPlaying(false);
+        if (scheduledSourcesRef.current.length === 0) {
+          coachAudibleUntilRef.current = performance.now() + 450;
+          lastPlayedAudioRef.current = null;
+          setCoachPlaying(false);
+        }
       };
     },
     []
@@ -423,11 +466,87 @@ export default function LiveLearnerApp() {
             response: {
               output: result.ok
                 ? internalToolResponse(
-                    "Canvas update succeeded. If you have not already spoken, one brief acknowledgment out loud—then stop. Do not call update_learning_canvas again this turn."
+                    "Canvas update succeeded. If you have not already spoken, one brief acknowledgment out loud—then stop. If you already acknowledged the canvas, say nothing more. Do not call update_learning_canvas again this turn."
                   )
                 : internalToolResponse(
                     `Canvas update failed—learner still sees previous content: ${result.error}. Fix the payload and call again.`
                   ),
+            },
+          });
+          continue;
+        }
+
+        if (name === "set_tutor_scope") {
+          if (livePhase !== "tutor") {
+            functionResponses.push({
+              id: call.id,
+              name,
+              response: {
+                output: internalToolResponse("set_tutor_scope is only available in the tutor."),
+              },
+            });
+            continue;
+          }
+          const result = applyTutorScope(args);
+          functionResponses.push({
+            id: call.id,
+            name,
+            response: {
+              output: result.ok
+                ? internalToolResponse(TUTOR_SCOPE_LOCKED_NOTE)
+                : internalToolResponse(
+                    `Scope was not locked: ${result.error} Ask one tighter question if you still need it, then call set_tutor_scope again.`
+                  ),
+            },
+          });
+          continue;
+        }
+
+        if (name === "set_skill_map") {
+          if (livePhase !== "tutor") {
+            functionResponses.push({
+              id: call.id,
+              name,
+              response: {
+                output: internalToolResponse("set_skill_map is only available in the tutor."),
+              },
+            });
+            continue;
+          }
+          const result = applySkillMap(args);
+          functionResponses.push({
+            id: call.id,
+            name,
+            response: {
+              output: result.ok
+                ? internalToolResponse(skillMapCoachNote(result.snapshot, result.checkpointDue))
+                : internalToolResponse(
+                    `Skill map update failed: ${result.error} Fix the payload and call set_skill_map again.`
+                  ),
+            },
+          });
+          continue;
+        }
+
+        if (name === "save_tutor_session") {
+          if (livePhase !== "tutor") {
+            functionResponses.push({
+              id: call.id,
+              name,
+              response: {
+                output: internalToolResponse("save_tutor_session is only available in the tutor."),
+              },
+            });
+            continue;
+          }
+          const result = saveTutorCheckpoint(args);
+          functionResponses.push({
+            id: call.id,
+            name,
+            response: {
+              output: result.ok
+                ? internalToolResponse(SAVE_TUTOR_SUCCESS_NOTE)
+                : internalToolResponse(`Checkpoint was not saved: ${result.error}`),
             },
           });
           continue;
@@ -488,6 +607,21 @@ export default function LiveLearnerApp() {
             continue;
           }
 
+          const spokenThisTurn = userSpokeThisTurnRef.current && !programmaticTurnRef.current ? 1 : 0;
+          const spokenAnswers = Math.min(2, intakeSpokenTurnsRef.current + spokenThisTurn);
+          if (spokenAnswers < 2) {
+            functionResponses.push({
+              id: call.id,
+              name,
+              response: {
+                output: internalToolResponse(
+                  `The learner has answered ${spokenAnswers} of 2 questions. Ask question 2 now and wait. Do not call finalize_intake until they answer it out loud.`
+                ),
+              },
+            });
+            continue;
+          }
+
           const payload: PersonalizationContext = {
             answers: [answer1, answer2],
             summary,
@@ -507,7 +641,7 @@ export default function LiveLearnerApp() {
             name,
             response: {
               output: internalToolResponse(
-                "Intake saved; personalized path is generating off-screen (canvas empty until ready). If you already told them you are building their path, stop speaking for this turn—do not repeat this message."
+                "Intake saved; personalized path is generating off-screen (canvas empty until ready). If you already told them you are building their path, stay silent. Do not repeat that sentence."
               ),
             },
           });
@@ -579,6 +713,9 @@ export default function LiveLearnerApp() {
     },
     [
       applyLiveCanvas,
+      applyTutorScope,
+      applySkillMap,
+      saveTutorCheckpoint,
       beginCanvasUpdate,
       generatePath,
       generatePersonalizedPath,
@@ -637,6 +774,7 @@ export default function LiveLearnerApp() {
           appendUserText("", true);
         }
         if (userSpokeThisTurnRef.current && phaseRef.current === "intake") {
+          intakeSpokenTurnsRef.current = Math.min(2, intakeSpokenTurnsRef.current + 1);
           recordIntakeAnswer();
         }
 
@@ -771,6 +909,9 @@ export default function LiveLearnerApp() {
       if (isConnectingRef.current || sessionRef.current) return;
 
       sessionLivePhaseRef.current = request.livePhase;
+      if (request.livePhase === "intake") {
+        intakeSpokenTurnsRef.current = 0;
+      }
       setTranscript([]);
       setWebSearchSources([]);
       if (request.livePhase === "assessment") {
@@ -793,6 +934,7 @@ export default function LiveLearnerApp() {
             talentManagementMd: talentManagementMarkdown,
             focusEmployeeId: managerCoachFocusEmployeeId,
             knowledgeCheck: request.knowledgeCheck,
+            tutorSnapshot: request.tutorSnapshot ?? null,
           }),
         });
         if (!tokenRes.ok) {
@@ -806,7 +948,13 @@ export default function LiveLearnerApp() {
           model: string;
         };
 
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
         mediaStreamRef.current = stream;
 
         const audioCtx = new AudioContext();
@@ -872,6 +1020,7 @@ export default function LiveLearnerApp() {
 
         processor.onaudioprocess = (e) => {
           if (!isMicActiveRef.current || !sessionRef.current) return;
+          if (performance.now() < coachAudibleUntilRef.current) return;
           const input = e.inputBuffer.getChannelData(0);
           const resampled = resampleToRate(input, audioCtx.sampleRate, LIVE_INPUT_SAMPLE_RATE);
           const pcm = encodePcmToBuffer(resampled);
@@ -1028,8 +1177,15 @@ export default function LiveLearnerApp() {
       void startSession({ livePhase: "freeform" });
       return;
     }
+    if (phase === "tutor" && tutorStep === "setup") return;
     void startSession(
-      buildReconnectRequest(phase, selectedTopic, knowledgeCheck?.question)
+      buildReconnectRequest(
+        phase,
+        selectedTopic,
+        knowledgeCheck?.question,
+        tutorSnapshot,
+        goal
+      )
     );
   };
 
@@ -1040,7 +1196,12 @@ export default function LiveLearnerApp() {
   const showManualStart =
     phase === "select_topic" || phase === "freeform" || phase === "manager_coach";
   const coachLabel =
-    phase === "manager_coach" ? "Manager copilot" : "Learning coach";
+    phase === "tutor"
+      ? "Socratic tutor"
+      : phase === "manager_coach"
+        ? "Manager copilot"
+        : "Learning coach";
+  const tutorSetup = phase === "tutor" && tutorStep === "setup";
 
   return (
     <div className="live-learner panel">
@@ -1075,7 +1236,7 @@ export default function LiveLearnerApp() {
           <button
             type="button"
             onClick={toggleConnection}
-            disabled={isConnecting}
+            disabled={isConnecting || tutorSetup}
             className={`live-learner-voice-card__session-btn inline-flex items-center justify-center gap-1.5 disabled:opacity-50 ${
               isConnected ? "btn-danger" : "btn-primary"
             }`}
